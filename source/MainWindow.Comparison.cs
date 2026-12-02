@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -50,7 +51,12 @@ namespace PortableGitHub
                     Row(compareDifferencesOnly), FullButton(Operation("开始对比", CompareRepository, true)), compareSkipped));
         }
 
-        private async Task CompareRepository()
+        private Task CompareRepository()
+        {
+            return WithScanCancellation(CompareRepository);
+        }
+
+        private async Task CompareRepository(CancellationToken cancellation)
         {
             ClearComparison();
             Target target = ReadTarget(false);
@@ -59,11 +65,11 @@ namespace PortableGitHub
             catch (IOException ex) { throw Invalid(comparePrefix, ex.Message); }
             var result = await Task.Run(() =>
             {
-                using (var github = target.Open())
+                using (var github = target.Open(cancellation))
                 {
                     string selectedBranch = target.ResolveBranch(github);
                     Snapshot snapshot = github.ReadBranch(selectedBranch);
-                    return Tuple.Create(RepositoryComparison.Read(local, snapshot, prefix, Report), selectedBranch, snapshot.Head);
+                    return Tuple.Create(RepositoryComparison.Read(local, snapshot, prefix, Report, cancellation), selectedBranch, snapshot.Head);
                 }
             });
             compared = result.Item1;

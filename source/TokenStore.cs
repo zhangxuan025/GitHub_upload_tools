@@ -55,6 +55,14 @@ namespace PortableGitHub
             finally { Array.Clear(plaintext, 0, plaintext.Length); }
         }
 
+        public Tuple<long, long> Revision(string name)
+        {
+            string path = Path.Combine(folder, name);
+            CheckPaths(path);
+            var info = new FileInfo(path);
+            return info.Exists ? Tuple.Create(info.Length, info.LastWriteTimeUtc.Ticks) : Tuple.Create(-1L, 0L);
+        }
+
         public void Write(string name, string value, bool protect = false)
         {
             string path = Path.Combine(folder, name);

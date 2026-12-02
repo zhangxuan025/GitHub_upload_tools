@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Linq;
 using System.Windows.Forms;
 
@@ -10,7 +11,18 @@ namespace PortableGitHub
     internal sealed class FileTree : TreeView
     {
         private bool updating;
-        private readonly List<TreeNode> leaves = new List<TreeNode>();
+        private const int PageSize = 120;
+        private readonly HashSet<string> expanded = new HashSet<string>(StringComparer.Ordinal);
+        private readonly ImageList icons;
+        private FileTreeModel model;
+        private bool onlyChanged;
+        private int restoreBudget;
+
+        private sealed class PageMarker
+        {
+            public TreeFolder Folder;
+            public int FolderIndex, FileIndex;
+        }
         public event EventHandler CheckedFilesChanged;
 
         public FileTree()
@@ -22,120 +34,227 @@ namespace PortableGitHub
             BorderStyle = BorderStyle.None;
             ShowLines = false;
             FullRowSelect = true;
+            icons = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(19, 17) };
+            icons.Images.Add("blank", new Bitmap(19, 17, PixelFormat.Format32bppArgb));
+            icons.Images.Add("folder", CreateGlyph(true));
+            icons.Images.Add("file", CreateGlyph(false));
+            ImageList = icons;
             if (!SystemInformation.HighContrast) DrawMode = TreeViewDrawMode.OwnerDrawText;
-            // File and folder labels retain text status when colors are unavailable.
+
             BeforeCheck += delegate(object sender, TreeViewCancelEventArgs args)
             {
-                var file = args.Node.Tag as FileEntry;
-                if (file != null && file.Change == LocalChange.Removed) args.Cancel = true;
+                if (updating) return;
+                var file = args.Node.Tag as TreeFile;
+                var folder = args.Node.Tag as TreeFolder;
+                if ((file == null && folder == null) ||
+                    (file != null && file.Entry.Change == LocalChange.Removed) ||
+                    (folder != null && CountSelectable(folder) == 0)) args.Cancel = true;
             };
             AfterCheck += delegate(object sender, TreeViewEventArgs args)
             {
-                if (updating) return;
-                UpdateChecks(() => SetSubtree(args.Node, args.Node.Checked));
+                if (updating || model == null) return;
+                var file = args.Node.Tag as TreeFile;
+                var folder = args.Node.Tag as TreeFolder;
+                if (file != null)
+                {
+                    model.Select(file, args.Node.Checked);
+                    UpdateChecks(() => RefreshParents(args.Node.Parent));
+                }
+                else if (folder != null)
+                {
+                    model.SelectFolder(folder, args.Node.Checked, onlyChanged);
+                    UpdateChecks(() =>
+                    {
+                        RefreshRows(args.Node.Nodes);
+                        RefreshParents(args.Node);
+                    });
+                }
+            };
+            BeforeExpand += delegate(object sender, TreeViewCancelEventArgs args)
+            {
+                var folder = args.Node.Tag as TreeFolder;
+                if (folder == null) return;
+                if (args.Node.Nodes.Count == 1 && args.Node.Nodes[0].Tag == null)
+                {
+                    args.Node.Nodes.Clear();
+                    AddRows(args.Node.Nodes, new PageMarker { Folder = folder });
+                }
+                expanded.Add(folder.Path);
+            };
+            AfterCollapse += delegate(object sender, TreeViewEventArgs args)
+            {
+                var folder = args.Node.Tag as TreeFolder;
+                if (folder != null) expanded.Remove(folder.Path);
+            };
+            NodeMouseClick += delegate(object sender, TreeNodeMouseClickEventArgs args)
+            {
+                if (args.Button == MouseButtons.Left) LoadMore(args.Node);
             };
         }
 
-        public List<FileEntry> SelectedFiles()
+        protected override void OnKeyDown(KeyEventArgs e)
         {
-            return leaves.Where(node => node.Checked).Select(node => (FileEntry)node.Tag).ToList();
+            if (e.KeyCode == Keys.Enter && LoadMore(SelectedNode))
+            {
+                e.Handled = true;
+                return;
+            }
+            base.OnKeyDown(e);
         }
 
-        public void Fill(IEnumerable<FileEntry> files, bool onlyChanged, HashSet<string> previouslyChecked)
+        protected override void Dispose(bool disposing)
         {
-            var collapsed = new HashSet<string>(StringComparer.Ordinal);
-            bool first = Nodes.Count == 0;
-            foreach (TreeNode node in Folders(Nodes))
-                if (!node.IsExpanded) collapsed.Add(node.Name);
-            var folders = new Dictionary<string, TreeNode>(StringComparer.Ordinal);
+            if (disposing)
+            {
+                ImageList = null;
+                icons.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        public int SelectionCount { get { return model == null ? 0 : model.Selected.Count; } }
+
+        public List<FileEntry> SelectedFiles()
+        {
+            return model == null ? new List<FileEntry>() :
+                model.Selected.Select(file => file.Entry).OrderBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        public void Fill(FileTreeModel files, bool changesOnly)
+        {
+            model = files;
+            onlyChanged = changesOnly;
+            if (onlyChanged)
+                foreach (TreeFile file in model.Selected.Where(item => item.Entry.Change == LocalChange.Unchanged).ToArray())
+                    model.Select(file, false);
             UpdateChecks(() =>
             {
                 Nodes.Clear();
-                leaves.Clear();
-                foreach (FileEntry file in files)
+                restoreBudget = 12;
+                AddRows(Nodes, new PageMarker { Folder = files.Root });
+                restoreBudget = 0;
+            });
+        }
+
+        private int CountSelectable(TreeFolder folder)
+        {
+            return onlyChanged ? folder.ChangedSelectable : folder.Selectable;
+        }
+
+        private void AddRows(TreeNodeCollection nodes, PageMarker cursor)
+        {
+            TreeFolder folder = cursor.Folder;
+            int count = 0;
+            while (cursor.FolderIndex < folder.Folders.Count)
+            {
+                TreeFolder child = folder.Folders[cursor.FolderIndex];
+                if (onlyChanged && child.Changed == 0) { cursor.FolderIndex++; continue; }
+                if (count == PageSize) break;
+                cursor.FolderIndex++;
+                var node = new TreeNode(child.Name) { Tag = child, ToolTipText = child.Path,
+                    Checked = CountSelectable(child) > 0 && child.Checked == CountSelectable(child),
+                    ImageKey = "folder", SelectedImageKey = "folder" };
+                node.Nodes.Add(new TreeNode());
+                nodes.Add(node);
+                if (restoreBudget > 0 && expanded.Contains(child.Path))
                 {
-                    string[] parts = file.Path.Split('/');
-                    if (onlyChanged && file.Change == LocalChange.Unchanged) continue;
-                    TreeNodeCollection children = Nodes;
-                    string prefix = "";
-                    for (int i = 0; i < parts.Length - 1; i++)
-                    {
-                        prefix = LocalFiles.Join(prefix, parts[i]);
-                        TreeNode folder;
-                        if (!folders.TryGetValue(prefix, out folder))
-                        {
-                            folder = new TreeNode(parts[i]) { Name = prefix, ToolTipText = prefix };
-                            children.Add(folder);
-                            folders.Add(prefix, folder);
-                        }
-                        children = folder.Nodes;
-                    }
-                    var node = new TreeNode(parts[parts.Length - 1] + Suffix(file.Change))
-                    {
-                        Tag = file,
-                        ToolTipText = file.Path + "  •  " + file.Size.ToString("N0") + " B",
-                        Checked = file.Change != LocalChange.Removed && previouslyChecked.Contains(file.Path)
-                    };
-                    children.Add(node);
-                    leaves.Add(node);
+                    restoreBudget--;
+                    node.Expand();
                 }
-                foreach (var folder in folders.OrderBy(pair => pair.Value.Level))
+                count++;
+            }
+            if (cursor.FolderIndex == folder.Folders.Count)
+                while (cursor.FileIndex < folder.Files.Count)
                 {
-                    if (onlyChanged || (!collapsed.Contains(folder.Key) && (!first || folder.Value.Level == 0)))
-                        folder.Value.Expand();
+                    TreeFile file = folder.Files[cursor.FileIndex];
+                    FileEntry entry = file.Entry;
+                    if (onlyChanged && entry.Change == LocalChange.Unchanged) { cursor.FileIndex++; continue; }
+                    if (count == PageSize) break;
+                    cursor.FileIndex++;
+                    int slash = entry.Path.LastIndexOf('/');
+                    nodes.Add(new TreeNode(entry.Path.Substring(slash + 1) + Suffix(entry.Change))
+                    {
+                        Tag = file, ToolTipText = entry.Path + "  •  " + entry.Size.ToString("N0") + " B",
+                        Checked = model.Selected.Contains(file), ImageKey = "file", SelectedImageKey = "file"
+                    });
+                    count++;
+                }
+            if (cursor.FolderIndex < folder.Folders.Count || cursor.FileIndex < folder.Files.Count)
+                nodes.Add(new TreeNode("显示更多…") { Tag = cursor, ImageKey = "blank", SelectedImageKey = "blank" });
+        }
+
+        private bool LoadMore(TreeNode node)
+        {
+            var marker = node == null ? null : node.Tag as PageMarker;
+            if (marker == null) return false;
+            var siblings = node.Parent == null ? Nodes : node.Parent.Nodes;
+            int first = node.Index;
+            UpdateChecks(() =>
+            {
+                node.Remove();
+                AddRows(siblings, marker);
+                if (first < siblings.Count)
+                {
+                    SelectedNode = siblings[first];
+                    SelectedNode.EnsureVisible();
                 }
             });
+            return true;
         }
 
         public void Mark(bool value, bool changesOnly)
         {
+            if (model == null) return;
             UpdateChecks(() =>
             {
-                foreach (TreeNode node in leaves)
+                if (changesOnly)
                 {
-                    var file = (FileEntry)node.Tag;
-                    if (file.Change == LocalChange.Removed) continue;
-                    node.Checked = value && (!changesOnly || file.Change == LocalChange.Added || file.Change == LocalChange.Modified);
+                    foreach (TreeFile file in model.Selected.ToArray()) model.Select(file, false);
+                    SelectChanges(model.Root);
                 }
+                else model.SelectFolder(model.Root, value, onlyChanged);
+                RefreshRows(Nodes);
             });
+        }
+
+        private void SelectChanges(TreeFolder folder)
+        {
+            if (folder.ChangedSelectable == 0) return;
+            foreach (TreeFile file in folder.Files)
+                if (file.Entry.Change == LocalChange.Added || file.Entry.Change == LocalChange.Modified)
+                    model.Select(file, true);
+            foreach (TreeFolder child in folder.Folders) SelectChanges(child);
         }
 
         private void UpdateChecks(Action action)
         {
             updating = true;
             BeginUpdate();
-            try
-            {
-                action();
-                var unselectable = new HashSet<TreeNode>();
-                foreach (TreeNode node in Folders(Nodes).Reverse())
-                {
-                    var active = node.Nodes.Cast<TreeNode>()
-                        .Where(child => child.Tag == null ? !unselectable.Contains(child) :
-                            ((FileEntry)child.Tag).Change != LocalChange.Removed).ToList();
-                    if (active.Count == 0) unselectable.Add(node);
-                    node.Checked = active.Count != 0 && active.All(child => child.Checked);
-                }
-            }
+            try { action(); }
             finally { EndUpdate(); updating = false; }
             if (CheckedFilesChanged != null) CheckedFilesChanged(this, EventArgs.Empty);
         }
 
-        private static IEnumerable<TreeNode> Folders(TreeNodeCollection nodes)
+        private void RefreshRows(TreeNodeCollection nodes)
         {
             foreach (TreeNode node in nodes)
             {
-                if (node.Tag != null) continue;
-                yield return node;
-                foreach (TreeNode child in Folders(node.Nodes)) yield return child;
+                RefreshCheck(node);
+                RefreshRows(node.Nodes);
             }
         }
 
-        private static void SetSubtree(TreeNode node, bool value)
+        private void RefreshParents(TreeNode node)
         {
-            if (node.Tag != null && ((FileEntry)node.Tag).Change == LocalChange.Removed) return;
-            node.Checked = value;
-            foreach (TreeNode child in node.Nodes) SetSubtree(child, value);
+            for (var current = node; current != null; current = current.Parent) RefreshCheck(current);
+        }
+
+        private void RefreshCheck(TreeNode node)
+        {
+            var file = node.Tag as TreeFile;
+            if (file != null) node.Checked = model.Selected.Contains(file);
+            var folder = node.Tag as TreeFolder;
+            if (folder != null) node.Checked = CountSelectable(folder) > 0 && folder.Checked == CountSelectable(folder);
         }
 
         private static string Suffix(LocalChange state)
@@ -159,7 +278,8 @@ namespace PortableGitHub
                 args.DrawDefault = true;
                 return;
             }
-            var file = args.Node.Tag as FileEntry;
+            var leaf = args.Node.Tag as TreeFile;
+            var file = leaf == null ? null : leaf.Entry;
             Graphics graphics = args.Graphics;
             bool selected = (args.State & TreeNodeStates.Selected) != 0;
             int left = Math.Max(0, args.Bounds.Left);
@@ -172,15 +292,14 @@ namespace PortableGitHub
                 graphics.FillRectangle(brush, left, y, right - left, args.Bounds.Height);
             using (var line = new Pen(Color.FromArgb(239, 235, 245)))
                 graphics.DrawLine(line, left, args.Bounds.Bottom - 1, right, args.Bounds.Bottom - 1);
-            int glyphY = y + (args.Bounds.Height - 16) / 2;
-            DrawGlyph(graphics, new Point(left + 4, glyphY), file == null);
             string title = file == null ? args.Node.Text : file.Path.Substring(file.Path.LastIndexOf('/') + 1);
             int textEnd = right - 10;
             if (file != null && !selected && right - left > 162)
                 textEnd = DrawStatus(graphics, args.Bounds, right, file.Change) - 9;
             if (file != null && (selected || right - left <= 162)) title = args.Node.Text;
-            var label = new Rectangle(left + 27, y, Math.Max(1, textEnd - left - 27), args.Bounds.Height);
+            var label = new Rectangle(left + 4, y, Math.Max(1, textEnd - left - 4), args.Bounds.Height);
             var color = file != null && file.Change == LocalChange.Removed ? Color.FromArgb(113, 102, 125) : ForeColor;
+            if (args.Node.Tag is PageMarker) color = Color.FromArgb(86, 46, 143);
             TextRenderer.DrawText(graphics, title, Font, label, color, TextFormatFlags.NoPrefix |
                 TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
             if (selected && Focused)
@@ -203,6 +322,14 @@ namespace PortableGitHub
             TextRenderer.DrawText(graphics, Suffix(state).Trim().Trim('[', ']'), SystemFonts.MessageBoxFont,
                 pill, ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
             return pill.Left;
+        }
+
+        private static Bitmap CreateGlyph(bool folder)
+        {
+            var glyph = new Bitmap(19, 17, PixelFormat.Format32bppArgb);
+            using (Graphics graphics = Graphics.FromImage(glyph))
+                DrawGlyph(graphics, new Point(1, 0), folder);
+            return glyph;
         }
 
         private static void DrawGlyph(Graphics graphics, Point origin, bool folder)

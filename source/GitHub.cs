@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
@@ -42,12 +43,15 @@ namespace PortableGitHub
         private readonly HttpClient http;
         private readonly string token, repository;
         private readonly UploadGuard guard;
+        private readonly CancellationToken cancellation;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
-        public GitHub(string owner, string name, string token, HttpMessageHandler handler = null, UploadGuard guard = null)
+        public GitHub(string owner, string name, string token, HttpMessageHandler handler = null, UploadGuard guard = null,
+            CancellationToken cancellation = default(CancellationToken))
         {
             this.token = token;
             this.guard = guard ?? new UploadGuard(new[] { token });
+            this.cancellation = cancellation;
             this.guard.Text(owner, "仓库所有者");
             this.guard.Text(name, "仓库名");
             repository = "/repos/" + Uri.EscapeDataString(owner) + "/" + Uri.EscapeDataString(name);
@@ -70,7 +74,8 @@ namespace PortableGitHub
                 request.Headers.Accept.ParseAdd(accept);
                 if (body != null)
                     request.Content = new StringContent(json.Serialize(body), Encoding.UTF8, "application/json");
-                var response = http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
+                var response = http.SendAsync(request, cancellation.CanBeCanceled ? HttpCompletionOption.ResponseContentRead :
+                    HttpCompletionOption.ResponseHeadersRead, cancellation).GetAwaiter().GetResult();
                 if (response.IsSuccessStatusCode) return response;
                 using (response)
                 {
@@ -198,7 +203,7 @@ namespace PortableGitHub
             using (var stream = new MemoryStream(bytes, false)) return BlobSha(stream);
         }
 
-        public static string BlobSha(Stream stream)
+        public static string BlobSha(Stream stream, CancellationToken cancellation = default(CancellationToken), byte[] buffer = null)
         {
             string length = (stream.Length - stream.Position).ToString(CultureInfo.InvariantCulture);
             byte[] header = Encoding.ASCII.GetBytes("blob " + length + "\0");
@@ -206,7 +211,16 @@ namespace PortableGitHub
             using (var data = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write))
             {
                 data.Write(header, 0, header.Length);
-                stream.CopyTo(data);
+                if (buffer == null) stream.CopyTo(data);
+                else
+                {
+                    int read;
+                    while ((read = stream.Read(buffer, 0, buffer.Length)) != 0)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        data.Write(buffer, 0, read);
+                    }
+                }
                 data.FlushFinalBlock();
                 return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
             }

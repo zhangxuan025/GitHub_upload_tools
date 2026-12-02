@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace PortableGitHub
 {
@@ -12,6 +12,7 @@ namespace PortableGitHub
         public string Path, Sha, Mode, Type;
         public long Size;
         public string LocalHash;
+        public long WriteUtcTicks;
         public bool LocalHidden;
         public LocalChange Change;
         public bool Regular { get { return Mode == "100644" || Mode == "100755"; } }
@@ -27,6 +28,7 @@ namespace PortableGitHub
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly Regex ToolFile = new Regex(@"^GitHubFiles(?:-v[0-9]+)?\.exe$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
 
         public LocalFiles(string root, string executable)
         {
@@ -47,14 +49,19 @@ namespace PortableGitHub
             if (allowEmpty && path.Length == 0) return path;
             foreach (string part in path.Split('/'))
             {
-                if (part.Length == 0 || part.EndsWith(".") || part.EndsWith(" ") ||
-                    part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-                    part.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
-                    TokenStore.IsStorageName(part) ||
-                    Device.IsMatch(part.Split('.')[0].TrimEnd()) || part.IndexOf('~') >= 0)
+                if (!SafeName(part))
                     throw new IOException("此路径无法在 Windows 中安全处理：" + path);
             }
             return path;
+        }
+
+        private static bool SafeName(string name)
+        {
+            if (name.Length == 0 || name[name.Length - 1] == '.' || name[name.Length - 1] == ' ' ||
+                name.IndexOfAny(InvalidNameChars) >= 0 || name.IndexOf('~') >= 0 ||
+                name.Equals(".git", StringComparison.OrdinalIgnoreCase) || TokenStore.IsStorageName(name)) return false;
+            int extension = name.IndexOf('.');
+            return !Device.IsMatch((extension < 0 ? name : name.Substring(0, extension)).TrimEnd());
         }
 
         public static string Join(string prefix, string path)
@@ -91,29 +98,39 @@ namespace PortableGitHub
             return full;
         }
 
-        public List<FileEntry> Scan(bool recurse, bool hidden, Action<string> report, bool fingerprint = false)
+        public List<FileEntry> Scan(bool recurse, bool hidden, Action<string> report, bool fingerprint = false,
+            IDictionary<string, FileStamp> cached = null, CancellationToken cancellation = default(CancellationToken),
+            Action<int> reportCount = null)
+        {
+            using (SHA256 sha = fingerprint ? SHA256.Create() : null)
+                return ScanEntries(recurse, hidden, report, sha, cached, cancellation, reportCount);
+        }
+
+        private List<FileEntry> ScanEntries(bool recurse, bool hidden, Action<string> report, SHA256 sha,
+            IDictionary<string, FileStamp> cached, CancellationToken cancellation, Action<int> reportCount)
         {
             var result = new List<FileEntry>();
+            byte[] buffer = sha == null ? null : new byte[65536];
             var pending = new Stack<Tuple<string, bool>>();
             pending.Push(Tuple.Create("", false));
             while (pending.Count != 0)
             {
+                cancellation.ThrowIfCancellationRequested();
                 var current = pending.Pop();
                 string folder = current.Item1;
                 try
                 {
                     string directory = folder.Length == 0 ? root : Resolve(folder);
-                    foreach (string item in Directory.EnumerateFileSystemEntries(directory))
+                    foreach (FileSystemInfo info in new DirectoryInfo(directory).EnumerateFileSystemInfos())
                     {
-                        string name = Path.GetFileName(item);
+                        cancellation.ThrowIfCancellationRequested();
+                        string name = info.Name;
                         string relative = Join(folder, name);
-                        if (name.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
-                            TokenStore.IsStorageName(name) ||
-                            item.Equals(executable, StringComparison.OrdinalIgnoreCase) || ToolFile.IsMatch(name)) continue;
+                        if (!SafeName(name) || info.FullName.Equals(executable, StringComparison.OrdinalIgnoreCase) ||
+                            ToolFile.IsMatch(name)) continue;
                         try
                         {
-                            SafeRelative(relative);
-                            FileAttributes attributes = File.GetAttributes(item);
+                            FileAttributes attributes = info.Attributes;
                             if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
                             bool isHidden = current.Item2 || (attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0 ||
                                 name.StartsWith(".", StringComparison.Ordinal);
@@ -124,18 +141,22 @@ namespace PortableGitHub
                             }
                             else
                             {
-                                var entry = new FileEntry { Path = relative, Size = new FileInfo(item).Length, LocalHidden = isHidden };
+                                var fileInfo = (FileInfo)info;
+                                var entry = new FileEntry { Path = relative, Size = fileInfo.Length, LocalHidden = isHidden,
+                                    WriteUtcTicks = fileInfo.LastWriteTimeUtc.Ticks };
                                 result.Add(entry);
-                                if (!fingerprint) continue;
+                                if (reportCount != null && result.Count % 128 == 0) reportCount(result.Count);
+                                if (sha == null) continue;
                                 entry.Change = LocalChange.Unreadable;
-                                using (var stream = new FileStream(Resolve(relative), FileMode.Open, FileAccess.Read,
-                                    FileShare.Read, 65536, FileOptions.SequentialScan))
-                                using (var sha = SHA256.Create())
+                                FileStamp previous;
+                                if (cached != null && cached.TryGetValue(relative, out previous) &&
+                                    previous.WriteUtcTicks != 0 && previous.WriteUtcTicks == entry.WriteUtcTicks &&
+                                    previous.Size == entry.Size && previous.Hash != null)
                                 {
-                                    entry.Size = stream.Length;
-                                    entry.LocalHash = Convert.ToBase64String(sha.ComputeHash(stream));
-                                    entry.Change = LocalChange.Unchanged;
+                                    entry.LocalHash = previous.Hash;
                                 }
+                                else Fingerprint(entry, fileInfo, cancellation, sha, buffer);
+                                entry.Change = LocalChange.Unchanged;
                             }
                         }
                         catch (IOException ex) { report(ex.Message); }
@@ -145,7 +166,31 @@ namespace PortableGitHub
                 catch (IOException ex) { report(ex.Message); }
                 catch (UnauthorizedAccessException ex) { report(ex.Message); }
             }
-            return result.OrderBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ToList();
+            return result;
+        }
+
+        private static void Fingerprint(FileEntry entry, FileInfo fileInfo, CancellationToken cancellation,
+            SHA256 sha, byte[] buffer)
+        {
+            using (var stream = new FileStream(fileInfo.FullName, FileMode.Open, FileAccess.Read,
+                FileShare.Read, 65536, FileOptions.SequentialScan))
+            {
+                sha.Initialize();
+                // Refresh once with the stream open so cached metadata describes the bytes we actually read.
+                fileInfo.Refresh();
+                if ((fileInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("已跳过链接或联接点：" + entry.Path);
+                entry.WriteUtcTicks = fileInfo.LastWriteTimeUtc.Ticks;
+                entry.Size = stream.Length;
+                int read;
+                while ((read = stream.Read(buffer, 0, buffer.Length)) != 0)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    sha.TransformBlock(buffer, 0, read, null, 0);
+                }
+                sha.TransformFinalBlock(buffer, 0, 0);
+                entry.LocalHash = Convert.ToBase64String(sha.Hash);
+            }
         }
 
         public bool Write(string relative, bool overwrite, Action<Stream> download)

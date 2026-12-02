@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -40,7 +41,9 @@ namespace PortableGitHub
         private readonly ListView remoteList = List(), historyList = List(false);
         private readonly FileTree localTree = new FileTree();
         private readonly Label comparison = Label("正在读取本地文件");
-        private List<FileEntry> scannedFiles = new List<FileEntry>();
+        private FileTreeModel scannedTree = new FileTreeModel();
+        private Dictionary<string, FileStamp> scanHashes = new Dictionary<string, FileStamp>(StringComparer.OrdinalIgnoreCase);
+        private CancellationTokenSource scanCancellation;
         private readonly TextBox log = new TextBox { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill,
             ScrollBars = ScrollBars.Vertical, BackColor = Color.White };
         private readonly Label status = new Label { AutoSize = true, ForeColor = Accent };
@@ -51,7 +54,7 @@ namespace PortableGitHub
         private Button reveal;
         private string loadedProfileUser;
         private string loadedRemoteKey, loadedHistoryKey, loadedRemoteBranch, loadedHistoryBranch;
-        private bool busy, settingProfile, legacyLoaded;
+        private bool busy, settingProfile, legacyLoaded, userCancelled;
         private Control invalidField;
 
         internal MainWindow(string workspace = null, string localAppData = null)
@@ -135,8 +138,10 @@ namespace PortableGitHub
         {
             if (busy) return;
             busy = true;
+            userCancelled = false;
             progress.Visible = true;
-            layout.Enabled = false;
+            deck.Enabled = false;
+            foreach (Button item in navigation) item.Enabled = false;
             status.Text = "处理中…";
             status.ForeColor = AccentHover;
             UseWaitCursor = true;
@@ -144,6 +149,11 @@ namespace PortableGitHub
             {
                 await operation();
                 status.Text = "就绪";
+            }
+            catch (OperationCanceledException)
+            {
+                status.Text = userCancelled ? "已取消" : "操作超时";
+                Report(userCancelled ? "已取消操作。" : "操作超时，请重试。");
             }
             catch (Exception ex)
             {
@@ -157,7 +167,8 @@ namespace PortableGitHub
             {
                 busy = false;
                 progress.Visible = false;
-                layout.Enabled = true;
+                deck.Enabled = true;
+                foreach (Button item in navigation) item.Enabled = true;
                 UseWaitCursor = false;
                 if (invalidField != null)
                 {
@@ -191,7 +202,10 @@ namespace PortableGitHub
             public UploadGuard Guard;
             public string Name { get { return Owner + "/" + Repo; } }
             public string Key { get { return Name + "\n" + Branch; } }
-            public GitHub Open() { return new GitHub(Owner, Repo, Token, null, Guard); }
+            public GitHub Open(CancellationToken cancellation = default(CancellationToken))
+            {
+                return new GitHub(Owner, Repo, Token, null, Guard, cancellation);
+            }
             public string ResolveBranch(GitHub github) { return Branch.Length == 0 ? github.DefaultBranch() : Branch; }
         }
 
@@ -234,36 +248,74 @@ namespace PortableGitHub
 
         private async Task Scan()
         {
-            await ScanLocal(false);
+            await WithScanCancellation(cancellation => ScanLocal(false, false, cancellation));
+        }
+
+        private Task VerifyFiles()
+        {
+            return WithScanCancellation(cancellation => ScanLocal(false, true, cancellation));
         }
 
         private async Task RecordBaseline()
         {
             if (Confirm("将当前扫描范围内的文件记为新的对照状态？"))
-                await ScanLocal(true);
+                await WithScanCancellation(cancellation => ScanLocal(true, true, cancellation));
         }
 
-        private async Task ScanLocal(bool record)
+        private async Task WithScanCancellation(Func<CancellationToken, Task> operation)
         {
+            using (var source = new CancellationTokenSource())
+            {
+                scanCancellation = source;
+                cancelScan.Visible = true;
+                cancelScan.Enabled = true;
+                try { await operation(source.Token); }
+                finally { scanCancellation = null; cancelScan.Visible = false; }
+            }
+        }
+
+        private async Task ScanLocal(bool record, bool verify, CancellationToken cancellation)
+        {
+            var selected = new HashSet<string>(localTree.SelectedFiles().Select(file => file.Path), StringComparer.OrdinalIgnoreCase);
+            var ticking = System.Diagnostics.Stopwatch.StartNew();
+            var progressCount = new Progress<int>(count =>
+            {
+                if (scanCancellation != null && scanCancellation.Token == cancellation && !cancellation.IsCancellationRequested)
+                    status.Text = "正在检查 " + count.ToString("N0") + " 个文件";
+            });
             bool includeChildren = recurse.Checked, includeHidden = hidden.Checked;
             var result = await Task.Run(() =>
             {
-                bool complete = true;
-                List<FileEntry> files = local.Scan(includeChildren, includeHidden, message =>
-                {
-                    complete = false;
-                    Report(message);
-                }, true);
+                int problems = 0;
                 FolderSnapshot baseline = null;
-                if (desktopState != null)
+                bool loaded = false;
+                if (desktopState != null) TryLocalAction(() =>
                 {
-                    bool loaded = false;
-                    TryLocalAction(() =>
-                    {
-                        baseline = desktopState.LoadSnapshot();
-                        loaded = true;
-                    }, "无法读取对照状态");
-                    if (complete && (record || (loaded && baseline == null)))
+                    baseline = desktopState.LoadSnapshot();
+                    loaded = true;
+                }, "无法读取对照状态");
+                Dictionary<string, FileStamp> cached = null;
+                if (!verify)
+                {
+                    cached = baseline == null ? new Dictionary<string, FileStamp>(StringComparer.OrdinalIgnoreCase) :
+                        new Dictionary<string, FileStamp>(baseline.Files, StringComparer.OrdinalIgnoreCase);
+                    foreach (var entry in scanHashes) cached[entry.Key] = entry.Value;
+                }
+                var files = local.Scan(includeChildren, includeHidden, message =>
+                {
+                    if (++problems <= 8) Report(message);
+                }, true, cached, cancellation, count =>
+                {
+                    if (ticking.ElapsedMilliseconds < 200) return;
+                    ticking.Restart();
+                    ((IProgress<int>)progressCount).Report(count);
+                });
+                cancellation.ThrowIfCancellationRequested();
+                if (problems > 8) Report("另有 " + (problems - 8) + " 个目录或文件无法读取。");
+                bool complete = problems == 0;
+                if (desktopState != null && complete)
+                {
+                    if (record || (loaded && baseline == null))
                     {
                         TryLocalAction(() =>
                         {
@@ -272,29 +324,35 @@ namespace PortableGitHub
                             baseline = updated;
                         }, "无法保存对照状态");
                     }
+                    else if (baseline != null && baseline.AttachTimestamps(files))
+                        TryLocalAction(() => desktopState.SaveSnapshot(baseline), "无法更新对照索引");
                 }
+                var latest = new Dictionary<string, FileStamp>(StringComparer.OrdinalIgnoreCase);
+                foreach (FileEntry file in files)
+                    if (file.LocalHash != null) latest[file.Path] = FolderSnapshot.Stamp(file);
                 if (baseline != null) baseline.Compare(files, includeChildren, includeHidden, complete, local.Exists);
                 else foreach (FileEntry file in files)
                     if (file.Change == LocalChange.Unchanged) file.Change = LocalChange.NoBaseline;
                 if (!complete && record) Report("本次有文件未能读取，保留原有对照状态。");
-                return Tuple.Create(files, baseline, complete);
+                var tree = FileTreeModel.Build(files, selected, cancellation);
+                return Tuple.Create(files, baseline, complete, latest, tree);
             });
-            scannedFiles = result.Item1.OrderBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ToList();
+            scanHashes = result.Item4;
+            scannedTree = result.Item5;
             ShowLocalTree();
-            int added = scannedFiles.Count(file => file.Change == LocalChange.Added);
-            int modified = scannedFiles.Count(file => file.Change == LocalChange.Modified);
-            int removed = scannedFiles.Count(file => file.Change == LocalChange.Removed);
+            int added = result.Item1.Count(file => file.Change == LocalChange.Added);
+            int modified = result.Item1.Count(file => file.Change == LocalChange.Modified);
+            int removed = result.Item1.Count(file => file.Change == LocalChange.Removed);
             comparison.Text = result.Item2 == null ? "尚无对照记录" :
                 "对照 " + result.Item2.RecordedUtc.ToLocalTime().ToString("MM-dd HH:mm") +
                 "   新增 " + added + "  修改 " + modified + "  删除 " + removed;
             if (!result.Item3) comparison.Text += "  •  扫描不完整";
-            Report("找到 " + (scannedFiles.Count - removed) + " 个本地文件。");
+            Report("找到 " + (result.Item1.Count - removed) + " 个本地文件。");
         }
 
         private void ShowLocalTree()
         {
-            var selected = new HashSet<string>(localTree.SelectedFiles().Select(file => file.Path), StringComparer.OrdinalIgnoreCase);
-            localTree.Fill(scannedFiles, onlyChanged.Checked, selected);
+            localTree.Fill(scannedTree, onlyChanged.Checked);
         }
 
         private async Task CreateOnly()

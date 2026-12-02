@@ -36,6 +36,7 @@ namespace PortableGitHub
     {
         public string Hash { get; set; }
         public long Size { get; set; }
+        public long WriteUtcTicks { get; set; }
         public bool Hidden { get; set; }
     }
 
@@ -56,8 +57,28 @@ namespace PortableGitHub
                 : prior.Files.Where(pair => !InScope(pair.Key, pair.Value, recurse, hidden))
                     .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
             foreach (FileEntry file in current)
-                files[file.Path] = new FileStamp { Hash = file.LocalHash, Size = file.Size, Hidden = file.LocalHidden };
+                files[file.Path] = Stamp(file);
             return new FolderSnapshot { Files = files, RecordedUtc = DateTime.UtcNow };
+        }
+
+        public static FileStamp Stamp(FileEntry file)
+        {
+            return new FileStamp { Hash = file.LocalHash, Size = file.Size, Hidden = file.LocalHidden,
+                WriteUtcTicks = file.WriteUtcTicks };
+        }
+
+        public bool AttachTimestamps(IEnumerable<FileEntry> files)
+        {
+            bool updated = false;
+            foreach (FileEntry file in files)
+            {
+                FileStamp old;
+                if (file.LocalHash == null || !Files.TryGetValue(file.Path, out old) ||
+                    old.WriteUtcTicks != 0 || old.Hash != file.LocalHash) continue;
+                old.WriteUtcTicks = file.WriteUtcTicks;
+                updated = true;
+            }
+            return updated;
         }
 
         public void Compare(List<FileEntry> current, bool recurse, bool hidden, bool complete, Func<string, bool> stillExists)
@@ -87,6 +108,8 @@ namespace PortableGitHub
         private readonly TokenStore store;
         private readonly string folderKey;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+        private Tuple<long, long> baselineRevision;
+        private FolderSnapshot baselineCache;
 
         public DesktopState(string localAppData, string root)
         {
@@ -148,14 +171,27 @@ namespace PortableGitHub
 
         public FolderSnapshot LoadSnapshot()
         {
-            string data = store.Read(FolderFile("baseline"));
+            string file = FolderFile("baseline");
+            Tuple<long, long> revision = store.Revision(file);
+            if (revision.Equals(baselineRevision)) return baselineCache;
+            string data = store.Read(file);
             if (data.Length == 0) return null;
             FolderSnapshot snapshot = json.Deserialize<FolderSnapshot>(data);
             if (snapshot == null || snapshot.Files == null || snapshot.Files.Any(pair => pair.Value == null))
                 throw new IOException("本地文件对照格式无效。");
+            if (revision.Equals(store.Revision(file)))
+            {
+                baselineRevision = revision;
+                baselineCache = snapshot;
+            }
             return snapshot;
         }
 
-        public void SaveSnapshot(FolderSnapshot value) { store.Write(FolderFile("baseline"), json.Serialize(value), true); }
+        public void SaveSnapshot(FolderSnapshot value)
+        {
+            store.Write(FolderFile("baseline"), json.Serialize(value), true);
+            baselineRevision = null;
+            baselineCache = null;
+        }
     }
 }

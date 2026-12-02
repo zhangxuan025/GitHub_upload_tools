@@ -33,6 +33,7 @@ namespace PortableGitHub
             BackColor = Tint, Height = 110, BorderStyle = BorderStyle.FixedSingle, AccessibleName = "所选提交的完整说明" };
         private readonly ProgressBar progress = new ProgressBar { Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 35,
             Width = 96, Height = 6, Visible = false };
+        private Button cancelScan;
         private int currentPage = -1;
         private bool logOpen;
 
@@ -87,10 +88,11 @@ namespace PortableGitHub
             workspace.Controls.Add(header, 0, 0);
             workspace.Controls.Add(deck, 0, 1);
 
-            var footer = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, Dock = DockStyle.Fill,
+            var footer = new TableLayoutPanel { ColumnCount = 4, RowCount = 1, Dock = DockStyle.Fill,
                 AutoSize = true, Margin = new Padding(0, 10, 0, 0) };
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             status.Margin = new Padding(0, 10, 10, 4);
             status.AccessibleName = "操作状态";
@@ -106,7 +108,17 @@ namespace PortableGitHub
                 log.Visible = logOpen;
                 logButton.Text = logOpen ? "收起操作记录" : "展开操作记录";
             };
-            footer.Controls.Add(logButton, 2, 0);
+            cancelScan = Button("取消操作", () =>
+            {
+                if (scanCancellation == null) return;
+                userCancelled = true;
+                cancelScan.Enabled = false;
+                status.Text = "正在取消…";
+                scanCancellation.Cancel();
+            });
+            cancelScan.Visible = false;
+            footer.Controls.Add(cancelScan, 2, 0);
+            footer.Controls.Add(logButton, 3, 0);
             workspace.Controls.Add(footer, 0, 2);
             log.Margin = new Padding(0, 7, 0, 0);
             log.BorderStyle = BorderStyle.FixedSingle;
@@ -216,11 +228,11 @@ namespace PortableGitHub
             comparison.Margin = new Padding(0, 6, 0, 6);
             selectedFilesLabel.ForeColor = Muted;
             selectedFilesLabel.Margin = new Padding(0, 2, 0, 9);
-            Action countFiles = () => selectedFilesLabel.Text = "已勾选 " + localTree.SelectedFiles().Count + " 个文件";
+            Action countFiles = () => selectedFilesLabel.Text = "已勾选 " + localTree.SelectionCount + " 个文件";
             localTree.CheckedFilesChanged += delegate { countFiles(); };
             countFiles();
             var list = ListCard("本地文件", localTree,
-                Row(Operation("扫描本地", Scan), Button("勾选变更", () => localTree.Mark(true, true)),
+                Row(Operation("扫描本地", Scan), Operation("完整校验", VerifyFiles), Button("勾选变更", () => localTree.Mark(true, true)),
                     Button("全选", () => localTree.Mark(true, false)), Button("清空", () => localTree.Mark(false, false))),
                 Row(recurse, hidden, onlyChanged), comparison);
             var options = SettingsCard("提交到 GitHub",
