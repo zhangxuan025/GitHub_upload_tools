@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -194,11 +195,19 @@ namespace PortableGitHub
 
         public static string BlobSha(byte[] bytes)
         {
-            byte[] header = Encoding.ASCII.GetBytes("blob " + bytes.LongLength + "\0");
+            using (var stream = new MemoryStream(bytes, false)) return BlobSha(stream);
+        }
+
+        public static string BlobSha(Stream stream)
+        {
+            string length = (stream.Length - stream.Position).ToString(CultureInfo.InvariantCulture);
+            byte[] header = Encoding.ASCII.GetBytes("blob " + length + "\0");
             using (var sha = SHA1.Create())
+            using (var data = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write))
             {
-                sha.TransformBlock(header, 0, header.Length, header, 0);
-                sha.TransformFinalBlock(bytes, 0, bytes.Length);
+                data.Write(header, 0, header.Length);
+                stream.CopyTo(data);
+                data.FlushFinalBlock();
                 return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
             }
         }

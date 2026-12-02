@@ -62,13 +62,19 @@ namespace PortableGitHub
             return prefix.Length == 0 ? path : prefix + "/" + path;
         }
 
-        public string Resolve(string relative)
+        public string ScopePath(string relative)
         {
             SafeRelative(relative);
             string full = Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
             if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) ||
                 full.Equals(executable, StringComparison.OrdinalIgnoreCase) || ToolFile.IsMatch(Path.GetFileName(full)))
                 throw new IOException("路径超出操作范围或指向本工具：" + relative);
+            return full;
+        }
+
+        public string Resolve(string relative)
+        {
+            string full = ScopePath(relative);
             // Inspect every component before opening or creating a file.
             string current = root;
             foreach (string part in relative.Split('/'))

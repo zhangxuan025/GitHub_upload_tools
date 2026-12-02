@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Linq;
 using System.Windows.Forms;
 
@@ -18,6 +19,10 @@ namespace PortableGitHub
             CheckBoxes = true;
             HideSelection = false;
             ShowNodeToolTips = true;
+            BorderStyle = BorderStyle.None;
+            ShowLines = false;
+            FullRowSelect = true;
+            if (!SystemInformation.HighContrast) DrawMode = TreeViewDrawMode.OwnerDrawText;
             // File and folder labels retain text status when colors are unavailable.
             BeforeCheck += delegate(object sender, TreeViewCancelEventArgs args)
             {
@@ -67,7 +72,7 @@ namespace PortableGitHub
                     }
                     var node = new TreeNode(parts[parts.Length - 1] + Suffix(file.Change))
                     {
-                        Tag = file, ForeColor = ColorFor(file.Change),
+                        Tag = file,
                         ToolTipText = file.Path + "  •  " + file.Size.ToString("N0") + " B",
                         Checked = file.Change != LocalChange.Removed && previouslyChecked.Contains(file.Path)
                     };
@@ -146,16 +151,75 @@ namespace PortableGitHub
             }
         }
 
-        private static Color ColorFor(LocalChange state)
+        protected override void OnDrawNode(DrawTreeNodeEventArgs args)
         {
+            base.OnDrawNode(args);
+            if (DrawMode == TreeViewDrawMode.Normal || args.Node == null || args.Bounds.Height == 0)
+            {
+                args.DrawDefault = true;
+                return;
+            }
+            var file = args.Node.Tag as FileEntry;
+            Graphics graphics = args.Graphics;
+            bool selected = (args.State & TreeNodeStates.Selected) != 0;
+            int left = Math.Max(0, args.Bounds.Left);
+            int right = ClientSize.Width;
+            if (right <= left) { args.DrawDefault = true; return; }
+            int y = args.Bounds.Top;
+            Color row = selected ? Color.FromArgb(237, 229, 250) :
+                args.Node.Checked ? Color.FromArgb(249, 245, 255) : BackColor;
+            using (var brush = new SolidBrush(row))
+                graphics.FillRectangle(brush, left, y, right - left, args.Bounds.Height);
+            using (var line = new Pen(Color.FromArgb(239, 235, 245)))
+                graphics.DrawLine(line, left, args.Bounds.Bottom - 1, right, args.Bounds.Bottom - 1);
+            int glyphY = y + (args.Bounds.Height - 16) / 2;
+            DrawGlyph(graphics, new Point(left + 4, glyphY), file == null);
+            string title = file == null ? args.Node.Text : file.Path.Substring(file.Path.LastIndexOf('/') + 1);
+            int textEnd = right - 10;
+            if (file != null && !selected && right - left > 162)
+                textEnd = DrawStatus(graphics, args.Bounds, right, file.Change) - 9;
+            if (file != null && (selected || right - left <= 162)) title = args.Node.Text;
+            var label = new Rectangle(left + 27, y, Math.Max(1, textEnd - left - 27), args.Bounds.Height);
+            var color = file != null && file.Change == LocalChange.Removed ? Color.FromArgb(113, 102, 125) : ForeColor;
+            TextRenderer.DrawText(graphics, title, Font, label, color, TextFormatFlags.NoPrefix |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+            if (selected && Focused)
+                ControlPaint.DrawFocusRectangle(graphics, new Rectangle(left + 1, y + 2, right - left - 3, args.Bounds.Height - 4));
+        }
+
+        private static int DrawStatus(Graphics graphics, Rectangle row, int right, LocalChange state)
+        {
+            Color fill = Color.FromArgb(244, 241, 247);
+            Color ink = Color.FromArgb(97, 87, 110);
             switch (state)
             {
-                case LocalChange.Added: return Color.DarkGreen;
-                case LocalChange.Modified: return Color.DarkBlue;
-                case LocalChange.Removed: return Color.DimGray;
-                case LocalChange.Unreadable: return Color.DarkRed;
-                default: return Color.Empty;
+                case LocalChange.Added: fill = Color.FromArgb(229, 246, 236); ink = Color.FromArgb(27, 102, 67); break;
+                case LocalChange.Modified: fill = Color.FromArgb(237, 227, 252); ink = Color.FromArgb(86, 46, 143); break;
+                case LocalChange.Removed:
+                case LocalChange.Unreadable: fill = Color.FromArgb(252, 236, 233); ink = Color.FromArgb(151, 56, 54); break;
             }
+            var pill = new Rectangle(right - 79, row.Top + (row.Height - 22) / 2, 68, 22);
+            DesktopDrawing.Surface(graphics, pill, 8, fill, Color.Empty);
+            TextRenderer.DrawText(graphics, Suffix(state).Trim().Trim('[', ']'), SystemFonts.MessageBoxFont,
+                pill, ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            return pill.Left;
+        }
+
+        private static void DrawGlyph(Graphics graphics, Point origin, bool folder)
+        {
+            SmoothingMode mode = graphics.SmoothingMode;
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            int x = origin.X, y = origin.Y;
+            using (var pen = new Pen(folder ? Color.FromArgb(112, 67, 176) : Color.FromArgb(117, 105, 134), 1.35F))
+            {
+                Point[] path = folder ? new[] { new Point(x + 1, y + 13), new Point(x + 1, y + 4), new Point(x + 6, y + 4),
+                    new Point(x + 8, y + 6), new Point(x + 16, y + 6), new Point(x + 16, y + 13) } :
+                    new[] { new Point(x + 3, y + 14), new Point(x + 3, y + 2), new Point(x + 10, y + 2),
+                    new Point(x + 14, y + 6), new Point(x + 14, y + 14) };
+                graphics.DrawPolygon(pen, path);
+                if (!folder) graphics.DrawLines(pen, new[] { new Point(x + 10, y + 2), new Point(x + 10, y + 6), new Point(x + 14, y + 6) });
+            }
+            graphics.SmoothingMode = mode;
         }
     }
 }

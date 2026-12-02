@@ -7,25 +7,26 @@ namespace PortableGitHub
 {
     internal sealed partial class MainWindow
     {
-        private static readonly Color Canvas = Color.FromArgb(248, 250, 252);
+        private static readonly Color Canvas = Color.FromArgb(245, 243, 249);
         private static readonly Color Surface = Color.White;
-        private static readonly Color Muted = Color.FromArgb(71, 85, 105);
-        private static readonly Color Border = Color.FromArgb(148, 163, 184);
-        private static readonly Color Divider = Color.FromArgb(226, 232, 240);
-        private static readonly Color Tint = Color.FromArgb(241, 245, 249);
-        private static readonly Color AccentHover = Color.FromArgb(29, 78, 216);
-        private static readonly Color AccentSoft = Color.FromArgb(219, 234, 254);
+        private static readonly Color Muted = Color.FromArgb(97, 89, 111);
+        private static readonly Color Border = Color.FromArgb(181, 170, 199);
+        private static readonly Color Divider = Color.FromArgb(226, 220, 233);
+        private static readonly Color Tint = Color.FromArgb(246, 243, 250);
+        private static readonly Color AccentHover = Color.FromArgb(81, 39, 165);
+        private static readonly Color AccentSoft = Color.FromArgb(236, 226, 255);
         private static readonly Color ErrorInk = Color.FromArgb(153, 27, 27);
-        private static readonly Color RailHover = Color.FromArgb(30, 41, 59);
-        private static readonly Color RailActive = Color.FromArgb(49, 72, 114);
-        private static readonly Color RailText = Color.FromArgb(226, 232, 240);
-        private static readonly Color RailMuted = Color.FromArgb(174, 190, 212);
+        private static readonly Color NavHover = Color.FromArgb(58, 46, 75);
+        private static readonly Color NavActive = Color.FromArgb(238, 229, 252);
+        private static readonly Color NavText = Color.FromArgb(223, 215, 234);
+        private const int SettingsPageIndex = 4;
 
         private readonly Panel deck = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
         private readonly List<Control> pages = new List<Control>();
         private readonly List<Button> navigation = new List<Button>();
         private readonly Label pageTitle = new Label { AutoSize = true, Margin = Padding.Empty };
         private readonly Label selectedFilesLabel = new Label { AutoSize = true };
+        private readonly Label settingsFeedback = Line("仓库设置按工作目录分别保存。", Muted);
         private Label directoryLabel;
         private readonly Label targetLabel = new Label { AutoSize = false, Dock = DockStyle.Fill, AutoEllipsis = true };
         private readonly TextBox historyNote = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
@@ -39,53 +40,50 @@ namespace PortableGitHub
         {
             SuspendLayout();
             layout.Dock = DockStyle.Fill;
-            layout.ColumnCount = 2;
-            layout.RowCount = 1;
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190));
+            layout.ColumnCount = 1;
+            layout.RowCount = 2;
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 67));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-            var rail = Stack(6);
-            rail.Padding = new Padding(18, 27, 18, 18);
-            rail.BackColor = Ink;
-            rail.Margin = Padding.Empty;
-            rail.RowStyles.Add(new RowStyle(SizeType.Absolute, 104));
-            var brand = Stack(2);
-            brand.Margin = Padding.Empty;
-            brand.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            brand.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            brand.Controls.Add(new Label { Text = "GitHub", Font = new Font(Font.FontFamily, 10F, FontStyle.Bold),
-                ForeColor = RailMuted, AutoSize = true, Margin = Padding.Empty }, 0, 0);
-            brand.Controls.Add(new Label { Text = "上传助手", Font = new Font(Font.FontFamily, 19F, FontStyle.Bold),
-                ForeColor = Surface, AutoSize = true, Margin = new Padding(0, 2, 0, 0) }, 0, 1);
-            rail.Controls.Add(brand, 0, 0);
-            AddNav(rail, "上传文件", 0);
-            AddNav(rail, "拉取文件", 1);
-            AddNav(rail, "历史与回退", 2);
-            AddNav(rail, "仓库与令牌", 3);
-            rail.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.Controls.Add(rail, 0, 0);
+            var menu = new FlowLayoutPanel { Dock = DockStyle.Fill, BackColor = Ink, Margin = Padding.Empty,
+                Padding = new Padding(26, 12, 24, 0), WrapContents = false };
+            var glyph = new Panel { Width = 34, Height = 34, Margin = new Padding(0, 4, 10, 0) };
+            glyph.Paint += DrawBrand;
+            menu.Controls.Add(glyph);
+            menu.Controls.Add(new Label { Text = "GitHub 上传助手", Font = new Font(Font.FontFamily, 14F, FontStyle.Bold),
+                ForeColor = Surface, AutoSize = true, Margin = new Padding(0, 8, 29, 0) });
+            AddNav(menu, "上传文件", 0);
+            AddNav(menu, "拉取文件", 1);
+            AddNav(menu, "仓库对比", 2);
+            AddNav(menu, "历史与回退", 3);
+            AddNav(menu, "仓库与令牌", SettingsPageIndex);
+            layout.Controls.Add(menu, 0, 0);
 
             var workspace = Stack(4);
             workspace.Margin = Padding.Empty;
-            workspace.Padding = new Padding(24, 20, 24, 14);
+            workspace.Padding = new Padding(26, 22, 26, 14);
             workspace.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             workspace.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
-            layout.Controls.Add(workspace, 1, 0);
+            layout.Controls.Add(workspace, 0, 1);
 
-            var header = Stack(3);
-            header.Margin = new Padding(0, 0, 0, 16);
-            pageTitle.Font = new Font(Font.FontFamily, 22F, FontStyle.Bold);
+            var header = Stack(2);
+            header.ColumnCount = 2;
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 342));
+            header.Margin = new Padding(0, 0, 0, 19);
+            pageTitle.Font = new Font(Font.FontFamily, 24F, FontStyle.Bold);
             header.Controls.Add(pageTitle, 0, 0);
             directoryLabel = Line("工作目录  " + root, Muted);
             directoryLabel.AccessibleDescription = root;
             header.Controls.Add(directoryLabel, 0, 1);
-            targetLabel.Height = 25;
+            targetLabel.Height = 28;
             targetLabel.ForeColor = AccentHover;
-            targetLabel.Margin = new Padding(0, 3, 0, 0);
-            header.Controls.Add(targetLabel, 0, 2);
+            targetLabel.TextAlign = ContentAlignment.MiddleRight;
+            targetLabel.Margin = new Padding(0, 9, 0, 0);
+            header.Controls.Add(targetLabel, 1, 0);
+            header.SetColumnSpan(directoryLabel, 2);
             workspace.Controls.Add(header, 0, 0);
             workspace.Controls.Add(deck, 0, 1);
 
@@ -120,33 +118,43 @@ namespace PortableGitHub
             BuildTabs();
             AddPage(UploadPage());
             AddPage(PullPage());
+            AddPage(ComparisonPage());
             AddPage(HistoryPage());
             AddPage(SettingsPage(createButton));
-            owner.TextChanged += delegate { UpdateTargetLabel(); };
-            repo.TextChanged += delegate { UpdateTargetLabel(); };
-            branch.TextChanged += delegate { UpdateTargetLabel(); };
+            owner.TextChanged += delegate { RepositoryEdited(); };
+            repo.TextChanged += delegate { RepositoryEdited(); };
+            branch.TextChanged += delegate { RepositoryEdited(); };
             UpdateTargetLabel();
             Controls.Add(layout);
             ShowPage(0);
             ResumeLayout();
         }
 
-        private void AddNav(TableLayoutPanel rail, string title, int index)
+        private static void DrawBrand(object sender, PaintEventArgs e)
         {
-            var item = Button(title, false);
-            item.TextAlign = ContentAlignment.MiddleLeft;
-            item.Dock = DockStyle.Fill;
-            item.Margin = new Padding(0, 0, 0, 8);
-            item.Padding = new Padding(12, 0, 10, 0);
-            item.MinimumSize = new Size(0, 42);
-            item.ForeColor = RailText;
-            item.FlatAppearance.MouseOverBackColor = RailHover;
-            item.FlatAppearance.MouseDownBackColor = RailActive;
+            DesktopDrawing.Surface(e.Graphics, new Rectangle(0, 0, 33, 33), 10, Accent, Color.Empty);
+            using (var pen = new Pen(Color.White, 1.65F))
+            {
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                e.Graphics.DrawLine(pen, 11, 13, 11, 22);
+                e.Graphics.DrawBezier(pen, 12, 19, 19, 19, 22, 17, 22, 13);
+                e.Graphics.DrawEllipse(pen, 8.7F, 8, 4.6F, 4.6F);
+                e.Graphics.DrawEllipse(pen, 8.7F, 22, 4.6F, 4.6F);
+                e.Graphics.DrawEllipse(pen, 19.7F, 8, 4.6F, 4.6F);
+            }
+        }
+
+        private void AddNav(FlowLayoutPanel menu, string title, int index)
+        {
+            var item = (WorkspaceButton)Button(title, false);
+            item.Margin = new Padding(0, 0, 7, 0);
+            item.MinimumSize = new Size(0, 40);
+            item.ForeColor = NavText;
+            item.FocusColor = AccentSoft;
+            item.FlatAppearance.MouseOverBackColor = NavHover;
+            item.FlatAppearance.MouseDownBackColor = NavHover;
             item.Click += delegate { ShowPage(index); };
-            item.GotFocus += delegate { item.FlatAppearance.BorderColor = AccentSoft; };
-            item.LostFocus += delegate { item.FlatAppearance.BorderColor = item.BackColor; };
-            rail.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            rail.Controls.Add(item, 0, index + 1);
+            menu.Controls.Add(item);
             navigation.Add(item);
         }
 
@@ -161,7 +169,7 @@ namespace PortableGitHub
         private void ShowPage(int index)
         {
             if (index == currentPage) return;
-            if (currentPage == 3)
+            if (currentPage == SettingsPageIndex)
             {
                 token.UseSystemPasswordChar = true;
                 reveal.Text = "显示";
@@ -173,8 +181,11 @@ namespace PortableGitHub
                 bool active = i == index;
                 pages[i].Visible = active;
                 Button item = navigation[i];
-                item.BackColor = active ? RailActive : Ink;
-                item.FlatAppearance.BorderColor = item.Focused ? AccentSoft : item.BackColor;
+                item.BackColor = active ? NavActive : Ink;
+                item.ForeColor = active ? Ink : NavText;
+                item.FlatAppearance.BorderColor = item.BackColor;
+                item.FlatAppearance.MouseOverBackColor = active ? NavActive : NavHover;
+                item.FlatAppearance.MouseDownBackColor = item.FlatAppearance.MouseOverBackColor;
                 item.AccessibleDescription = active ? "当前页面" : "";
             }
             pageTitle.Text = navigation[index].Text;
@@ -188,10 +199,18 @@ namespace PortableGitHub
                     (branch.Text.Trim().Length == 0 ? "默认分支" : branch.Text.Trim());
         }
 
+        private void RepositoryEdited()
+        {
+            UpdateTargetLabel();
+            ClearComparison();
+            settingsFeedback.ForeColor = Muted;
+            settingsFeedback.Text = "保存后，此目录会记住仓库和分支。";
+        }
+
         private Control UploadPage()
         {
             localTree.AccessibleName = "本地文件树";
-            localTree.ItemHeight = 24;
+            localTree.ItemHeight = 34;
             localTree.ForeColor = Ink;
             comparison.ForeColor = Muted;
             comparison.Margin = new Padding(0, 6, 0, 6);
@@ -204,7 +223,7 @@ namespace PortableGitHub
                 Row(Operation("扫描本地", Scan), Button("勾选变更", () => localTree.Mark(true, true)),
                     Button("全选", () => localTree.Mark(true, false)), Button("清空", () => localTree.Mark(false, false))),
                 Row(recurse, hidden, onlyChanged), comparison);
-            var options = SettingsCard("上传设置",
+            var options = SettingsCard("提交到 GitHub",
                 Field("提交说明", commitMessage), Field("仓库内的目标子目录（选填）", uploadPrefix),
                 Row(newBranch), Row(onlyNew), selectedFilesLabel,
                 FullButton(Operation("上传所选文件", Upload, true)),
@@ -242,18 +261,30 @@ namespace PortableGitHub
             workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             workspace.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var creationDescription = Field("新仓库简介（选填）", description);
+            var creationAction = FullButton(createButton);
+            Action showCreation = () =>
+            {
+                publicRepo.Visible = create.Checked;
+                creationDescription.Visible = create.Checked;
+                creationAction.Visible = create.Checked;
+            };
             var repositoryCard = SettingsCard("仓库",
                 Field("GitHub 用户名 / 所有者", owner), Field("仓库名（必填）", repo),
-                Field("分支（留空用默认分支）", branch), Row(create, publicRepo),
-                Field("新仓库简介（选填）", description), FullButton(createButton));
+                Field("分支（留空用默认分支）", branch),
+                FullButton(Operation("保存仓库设置", SaveRepository, true)), settingsFeedback, Row(create, publicRepo),
+                creationDescription, creationAction);
+            create.CheckedChanged += delegate { showCreation(); };
+            showCreation();
             repositoryCard.Margin = new Padding(0, 0, 8, 0);
             var tokenLine = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, AutoSize = true, Margin = Padding.Empty };
             tokenLine.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             tokenLine.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            token.Dock = DockStyle.Fill;
             token.AccessibleName = "GitHub 个人访问令牌";
-            token.Margin = new Padding(0, 8, 8, 4);
-            tokenLine.Controls.Add(token, 0, 0);
+            var tokenFrame = Frame(token);
+            tokenFrame.Dock = DockStyle.Fill;
+            tokenFrame.Margin = new Padding(0, 0, 8, 0);
+            tokenLine.Controls.Add(tokenFrame, 0, 0);
             tokenLine.Controls.Add(reveal, 1, 0);
             var tokenCard = SettingsCard("令牌档案", Field("当前档案", profiles), Field("GitHub 个人访问令牌", tokenLine),
                 Row(Operation("保存档案", SaveToken), Operation("删除档案", ClearToken)),
@@ -299,15 +330,11 @@ namespace PortableGitHub
 
         private TableLayoutPanel Card(string title, int rows)
         {
-            var card = Stack(rows);
+            var card = new WorkspaceCard { ColumnCount = 1, RowCount = rows, Dock = DockStyle.Fill, Outline = Divider };
+            card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             card.BackColor = Surface;
-            card.Padding = new Padding(16, 13, 16, 16);
+            card.Padding = new Padding(20, 17, 20, 20);
             card.Margin = Padding.Empty;
-            card.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                using (var pen = new Pen(Divider))
-                    e.Graphics.DrawRectangle(pen, 0, 0, card.ClientSize.Width - 1, card.ClientSize.Height - 1);
-            };
             card.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             card.Controls.Add(new Label { Text = title, AutoSize = true, Font = new Font(Font.FontFamily, 13F, FontStyle.Bold),
                 Margin = new Padding(0, 0, 0, 9) }, 0, 0);
@@ -325,7 +352,7 @@ namespace PortableGitHub
         {
             var columns = new TableLayoutPanel { ColumnCount = 2, RowCount = 1 };
             columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            columns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 328));
+            columns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 378));
             columns.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             left.Margin = new Padding(0, 0, 16, 0);
             var scroll = new Panel { AutoScroll = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
@@ -350,11 +377,15 @@ namespace PortableGitHub
             field.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             field.Controls.Add(new Label { Text = title, ForeColor = Muted, AutoSize = true, Margin = new Padding(0, 0, 0, 4) }, 0, 0);
             if (input.AccessibleName == null) input.AccessibleName = title;
+            var textBox = input as TextBox;
+            if (textBox != null) input = Frame(textBox);
             input.Dock = DockStyle.Fill;
             input.Margin = Padding.Empty;
             field.Controls.Add(input, 0, 1);
             return field;
         }
+
+        private static InputFrame Frame(TextBox input) { return new InputFrame(input, Divider, Accent, Tint); }
 
         private static Button FullButton(Button button)
         {

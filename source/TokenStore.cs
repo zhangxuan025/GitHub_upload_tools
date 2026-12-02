@@ -69,7 +69,7 @@ namespace PortableGitHub
                 finally { Array.Clear(plaintext, 0, plaintext.Length); }
             }
 
-            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            string temporary = Path.Combine(folder, "githubfiles-local-" + Guid.NewGuid().ToString("N") + ".tmp");
             try
             {
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))

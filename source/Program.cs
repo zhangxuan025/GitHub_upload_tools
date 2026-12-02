@@ -24,8 +24,8 @@ namespace PortableGitHub
 
     internal sealed partial class MainWindow : Form
     {
-        private static readonly Color Ink = Color.FromArgb(15, 23, 42);
-        private static readonly Color Accent = Color.FromArgb(37, 99, 235);
+        private static readonly Color Ink = Color.FromArgb(32, 23, 43);
+        private static readonly Color Accent = Color.FromArgb(106, 52, 197);
         private readonly TableLayoutPanel layout = new TableLayoutPanel();
         private readonly TextBox owner = Box(155), repo = Box(215), branch = Box(175), token = Box(185);
         private readonly ComboBox profiles = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
@@ -163,7 +163,7 @@ namespace PortableGitHub
                 {
                     Control field = invalidField;
                     invalidField = null;
-                    if (field == owner || field == repo || field == branch || field == token) ShowPage(3);
+                    if (field == owner || field == repo || field == branch || field == token) ShowPage(SettingsPageIndex);
                     field.Focus();
                 }
             }
@@ -591,6 +591,8 @@ namespace PortableGitHub
                 pullPrefix.Text = settings.PullPrefix;
                 recurse.Checked = settings.Recurse;
                 hidden.Checked = settings.Hidden;
+                if (!string.IsNullOrWhiteSpace(settings.Repo))
+                    settingsFeedback.Text = "已恢复此目录保存的仓库设置。";
             }
             TryLocalAction(() => RefreshProfiles(settings == null ? null : settings.ProfileId, true), "无法读取令牌档案");
             if (SelectedProfileId().Length != 0 || (settings != null && !string.IsNullOrEmpty(settings.ProfileId))) return;
@@ -607,12 +609,28 @@ namespace PortableGitHub
         private void SaveContext()
         {
             if (desktopState == null) return;
-            desktopState.SaveSettings(new FolderSettings
+            desktopState.SaveSettings(CaptureSettings());
+        }
+
+        private FolderSettings CaptureSettings()
+        {
+            return new FolderSettings
             {
                 Owner = owner.Text.Trim(), Repo = repo.Text.Trim(), Branch = branch.Text.Trim(), ProfileId = SelectedProfileId(),
                 UploadPrefix = uploadPrefix.Text.Trim(), PullPrefix = pullPrefix.Text.Trim(),
                 Recurse = recurse.Checked, Hidden = hidden.Checked
-            });
+            };
+        }
+
+        private Task SaveRepository()
+        {
+            Target target = ReadTarget(false);
+            if (desktopState == null) throw new IOException("本机设置存储不可用，仓库设置未保存。");
+            SaveContext();
+            settingsFeedback.ForeColor = AccentHover;
+            settingsFeedback.Text = "已保存到此工作目录的设置。";
+            Report("已保存仓库 " + target.Name + " 的本机设置。");
+            return Task.FromResult(0);
         }
 
         private string SelectedProfileId()
@@ -794,10 +812,11 @@ namespace PortableGitHub
 
         private static Button Button(string text, bool primary)
         {
-            var button = new Button { Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Padding = new Padding(10, 0, 10, 0), MinimumSize = new Size(0, 34), Margin = new Padding(0, 3, 8, 3), FlatStyle = FlatStyle.Flat,
-                BackColor = primary ? Accent : Color.White, ForeColor = primary ? Color.White : Ink };
-            button.FlatAppearance.BorderColor = primary ? Accent : Border;
+            var button = new WorkspaceButton { Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(12, 0, 12, 0), MinimumSize = new Size(0, 37), Margin = new Padding(0, 3, 8, 3), FlatStyle = FlatStyle.Flat,
+                BackColor = primary ? Accent : Color.White, ForeColor = primary ? Color.White : Ink,
+                FocusColor = Accent, DisabledText = Muted, Emphasized = primary };
+            button.FlatAppearance.BorderColor = primary ? Accent : Divider;
             button.FlatAppearance.MouseOverBackColor = primary ? AccentHover : Tint;
             button.FlatAppearance.MouseDownBackColor = primary ? AccentHover : AccentSoft;
             return button;
