@@ -132,13 +132,19 @@ namespace PortableGitHub
         public string LegacyToken() { return store.Load(); }
         public void DeleteLegacyToken() { store.Clear(); }
 
+        public IEnumerable<string> SavedTokens()
+        {
+            var profiles = Profiles(message => { throw new IOException(message + " 已暂停上传检查。"); });
+            return profiles.Select(profile => profile.Token).Concat(new[] { LegacyToken() });
+        }
+
         public FolderSettings LoadSettings()
         {
             string data = store.Read(FolderFile("settings"));
             return data.Length == 0 ? null : json.Deserialize<FolderSettings>(data);
         }
 
-        public void SaveSettings(FolderSettings value) { store.Write(FolderFile("settings"), json.Serialize(value)); }
+        public void SaveSettings(FolderSettings value) { store.Write(FolderFile("settings"), json.Serialize(value), true); }
 
         public FolderSnapshot LoadSnapshot()
         {
@@ -150,6 +156,6 @@ namespace PortableGitHub
             return snapshot;
         }
 
-        public void SaveSnapshot(FolderSnapshot value) { store.Write(FolderFile("baseline"), json.Serialize(value)); }
+        public void SaveSnapshot(FolderSnapshot value) { store.Write(FolderFile("baseline"), json.Serialize(value), true); }
     }
 }

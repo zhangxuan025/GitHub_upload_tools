@@ -22,10 +22,10 @@ namespace PortableGitHub
         }
     }
 
-    internal sealed class MainWindow : Form
+    internal sealed partial class MainWindow : Form
     {
-        private static readonly Color Ink = Color.FromArgb(24, 43, 58);
-        private static readonly Color Accent = Color.FromArgb(0, 101, 91);
+        private static readonly Color Ink = Color.FromArgb(15, 23, 42);
+        private static readonly Color Accent = Color.FromArgb(37, 99, 235);
         private readonly TableLayoutPanel layout = new TableLayoutPanel();
         private readonly TextBox owner = Box(155), repo = Box(215), branch = Box(175), token = Box(185);
         private readonly ComboBox profiles = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
@@ -44,26 +44,29 @@ namespace PortableGitHub
         private readonly TextBox log = new TextBox { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill,
             ScrollBars = ScrollBars.Vertical, BackColor = Color.White };
         private readonly Label status = new Label { AutoSize = true, ForeColor = Accent };
-        private readonly TabControl tabs = new TabControl { Dock = DockStyle.Fill };
         private readonly LocalFiles local;
         private readonly string root;
+        private readonly string appData;
         private DesktopState desktopState;
         private Button reveal;
         private string loadedProfileUser;
         private string loadedRemoteKey, loadedHistoryKey, loadedRemoteBranch, loadedHistoryBranch;
         private bool busy, settingProfile, legacyLoaded;
+        private Control invalidField;
 
-        internal MainWindow()
+        internal MainWindow(string workspace = null, string localAppData = null)
         {
-            Text = "GitHub 文件工具";
+            Text = "GitHub 上传助手";
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(1030, 730);
-            MinimumSize = new Size(970, 620);
+            ClientSize = new Size(1180, 760);
+            MinimumSize = new Size(980, 680);
+            AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            BackColor = Color.FromArgb(243, 247, 247);
+            BackColor = Canvas;
             ForeColor = Ink;
-            Font = new Font("Microsoft YaHei UI", 9F);
-            root = AppDomain.CurrentDomain.BaseDirectory;
+            Font = new Font("Microsoft YaHei UI", 10F);
+            root = workspace ?? AppDomain.CurrentDomain.BaseDirectory;
+            appData = localAppData ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             local = new LocalFiles(root, Application.ExecutablePath);
 
             token.UseSystemPasswordChar = true;
@@ -90,36 +93,7 @@ namespace PortableGitHub
             create.CheckedChanged += delegate { description.Enabled = publicRepo.Enabled = createButton.Enabled = create.Checked; };
             newBranch.CheckedChanged += delegate { if (newBranch.Checked) branch.Focus(); };
 
-            layout.Dock = DockStyle.Fill;
-            layout.Padding = new Padding(18, 12, 18, 12);
-            layout.ColumnCount = 1;
-            layout.RowCount = 8;
-            for (int i = 0; i < 5; i++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 104));
-
-            var heading = new Label { Text = "GitHub 文件工具", AutoSize = true,
-                Font = new Font(Font.FontFamily, 18F, FontStyle.Bold), Margin = new Padding(3, 0, 0, 4) };
-            var location = Label("工作目录  " + root);
-            location.AutoEllipsis = true;
-            location.AutoSize = false;
-            location.Dock = DockStyle.Fill;
-            location.Height = 24;
-            layout.Controls.Add(heading, 0, 0);
-            layout.Controls.Add(location, 0, 1);
-            layout.Controls.Add(Row(Label("用户名 / 所有者"), owner, Label("仓库名（必填）"), repo,
-                Label("分支（留空用默认分支）"), branch), 0, 2);
-            layout.Controls.Add(Row(Label("令牌档案"), profiles, Label("令牌"), token, reveal,
-                Operation("保存档案", SaveToken), Operation("删除档案", ClearToken), Button("GitHub 令牌设置", OpenTokens)), 0, 3);
-            layout.Controls.Add(Row(create, publicRepo, Label("仓库简介"), description, createButton), 0, 4);
-            layout.Controls.Add(tabs, 0, 5);
-
-            var footer = Row(status);
-            layout.Controls.Add(footer, 0, 6);
-            layout.Controls.Add(log, 0, 7);
-            Controls.Add(layout);
-            BuildTabs();
+            BuildWorkspace(createButton);
             status.Text = "就绪";
             Shown += async delegate
             {
@@ -148,49 +122,23 @@ namespace PortableGitHub
             historyList.Columns.Add("提交说明", 650);
 
             onlyChanged.CheckedChanged += delegate { ShowLocalTree(); };
-            AddTab("上传", localTree,
-                Row(Operation("扫描本地", Scan), recurse, hidden, onlyChanged,
-                    Button("全选", () => localTree.Mark(true, false)), Button("勾选变更", () => localTree.Mark(true, true)),
-                    Button("清空选择", () => localTree.Mark(false, false))),
-                Row(Operation("记录当前状态", RecordBaseline), comparison),
-                Row(Label("仓库目标子目录"), uploadPrefix, newBranch, onlyNew),
-                Row(Label("提交说明"), commitMessage, Operation("上传所选文件", Upload, true)));
-            AddTab("拉取", remoteList,
-                Row(Operation("读取远程文件", LoadRemote), Button("全选", () => Mark(remoteList, true)),
-                    Button("清空选择", () => Mark(remoteList, false))),
-                Row(Label("本地目标子目录"), pullPrefix, overwrite, Operation("拉取所选文件", Pull, true)));
-            AddTab("历史与回退", historyList,
-                Row(Operation("读取最近 30 条提交", LoadHistory), Label("选中一条提交查看完整说明")),
-                Row(Label("回退提交说明"), revertMessage, Operation("预览并回退", Revert, true)));
             historyList.SelectedIndexChanged += delegate
             {
                 if (historyList.SelectedItems.Count == 0) return;
                 var commit = (CommitEntry)historyList.SelectedItems[0].Tag;
+                historyNote.Text = commit.Message;
                 Report(commit.Sha + Environment.NewLine + commit.Message);
             };
-        }
-
-        private void AddTab(string title, Control content, params Control[] rows)
-        {
-            var tab = new TabPage(title) { BackColor = Color.White, Padding = new Padding(9) };
-            var table = new TableLayoutPanel { ColumnCount = 1, RowCount = rows.Length + 1, Dock = DockStyle.Fill };
-            for (int i = 0; i < rows.Length; i++)
-            {
-                table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                table.Controls.Add(rows[i], 0, i);
-            }
-            table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            table.Controls.Add(content, 0, rows.Length);
-            tab.Controls.Add(table);
-            tabs.TabPages.Add(tab);
         }
 
         private async Task Run(Func<Task> operation)
         {
             if (busy) return;
             busy = true;
+            progress.Visible = true;
             layout.Enabled = false;
             status.Text = "处理中…";
+            status.ForeColor = AccentHover;
             UseWaitCursor = true;
             try
             {
@@ -200,6 +148,7 @@ namespace PortableGitHub
             catch (Exception ex)
             {
                 status.Text = "操作未完成";
+                status.ForeColor = ErrorInk;
                 string error = ex is IOException ? ex.Message : ex.GetBaseException().Message;
                 Report(error);
                 MessageBox.Show(this, error, "操作未完成", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -207,8 +156,16 @@ namespace PortableGitHub
             finally
             {
                 busy = false;
+                progress.Visible = false;
                 layout.Enabled = true;
                 UseWaitCursor = false;
+                if (invalidField != null)
+                {
+                    Control field = invalidField;
+                    invalidField = null;
+                    if (field == owner || field == repo || field == branch || field == token) ShowPage(3);
+                    field.Focus();
+                }
             }
         }
 
@@ -231,9 +188,10 @@ namespace PortableGitHub
         private sealed class Target
         {
             public string Owner, Repo, Branch, Token;
+            public UploadGuard Guard;
             public string Name { get { return Owner + "/" + Repo; } }
             public string Key { get { return Name + "\n" + Branch; } }
-            public GitHub Open() { return new GitHub(Owner, Repo, Token); }
+            public GitHub Open() { return new GitHub(Owner, Repo, Token, null, Guard); }
             public string ResolveBranch(GitHub github) { return Branch.Length == 0 ? github.DefaultBranch() : Branch; }
         }
 
@@ -242,19 +200,27 @@ namespace PortableGitHub
             var target = new Target { Owner = owner.Text.Trim(), Repo = repo.Text.Trim(),
                 Branch = branch.Text.Trim(), Token = token.Text.Trim() };
             if (target.Owner.Length == 0)
-                throw new IOException("请填写 GitHub 用户名或仓库所有者。");
+                throw Invalid(owner, "请填写 GitHub 用户名或仓库所有者。");
             if (!Regex.IsMatch(target.Owner, @"^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$"))
-                throw new IOException("GitHub 所有者请填写账号名，例如 octocat。");
+                throw Invalid(owner, "GitHub 所有者请填写账号名，例如 octocat。");
             if (target.Repo.Length == 0)
-                throw new IOException("请填写仓库名，例如 my-project。新建公开仓库同样需要仓库名。");
+                throw Invalid(repo, "请填写仓库名，例如 my-project。新建公开仓库同样需要仓库名。");
             if (!Regex.IsMatch(target.Repo, @"^[a-zA-Z0-9_.-]{1,100}$") ||
                 target.Repo == "." || target.Repo == ".." || target.Repo.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
-                throw new IOException("仓库名最多 100 个字符，可以使用英文字母、数字、点、连字符和下划线。");
+                throw Invalid(repo, "仓库名最多 100 个字符，可以使用英文字母、数字、点、连字符和下划线。");
             if (target.Branch.Length != 0 && !ValidBranch(target.Branch))
-                throw new IOException("请输入有效的 Git 分支名。");
+                throw Invalid(branch, "请输入有效的 Git 分支名。");
             if (write && target.Token.Length == 0)
-                throw new IOException("写入 GitHub 需要个人访问令牌。");
+                throw Invalid(token, "写入 GitHub 需要个人访问令牌。");
+            if (write && desktopState == null) throw new IOException("无法读取本机档案，已暂停上传检查。");
+            if (write) target.Guard = new UploadGuard(desktopState.SavedTokens().Concat(new[] { target.Token }));
             return target;
+        }
+
+        private IOException Invalid(Control input, string reason)
+        {
+            invalidField = input;
+            return new IOException(reason);
         }
 
         private static bool ValidBranch(string value)
@@ -378,21 +344,16 @@ namespace PortableGitHub
         {
             Target target = ReadTarget(true);
             List<FileEntry> files = localTree.SelectedFiles();
-            if (files.Count == 0) throw new IOException("请先勾选本次要上传的文件。");
+            if (files.Count == 0) throw Invalid(localTree, "请先勾选本次要上传的文件。");
             string message = commitMessage.Text.Trim();
-            if (message.Length == 0) throw new IOException("请填写提交说明。");
+            if (message.Length == 0) throw Invalid(commitMessage, "请填写提交说明。");
             string prefix = LocalFiles.Prefix(uploadPrefix.Text), info = description.Text.Trim();
             bool createRepo = create.Checked, isPrivate = !publicRepo.Checked;
             bool makeBranch = newBranch.Checked, addOnly = onlyNew.Checked;
-            if (makeBranch && target.Branch.Length == 0) throw new IOException("新建分支时请填写分支名。");
-            await Task.Run(() =>
-            {
-                foreach (FileEntry file in files)
-                    if (new FileInfo(local.Resolve(file.Path)).Length > GitHub.FileLimit)
-                        throw new IOException("单文件超过 100 MiB：" + file.Path);
-            });
+            if (makeBranch && target.Branch.Length == 0) throw Invalid(branch, "新建分支时请填写分支名。");
             using (var github = target.Open())
             {
+                await Task.Run(() => github.CheckUpload(local, files, prefix, target.Branch, message));
                 string defaultBranch = "", destination = "", stage = "读取仓库";
                 if (createRepo)
                 {
@@ -535,6 +496,7 @@ namespace PortableGitHub
             Target target = ReadTarget(false);
             loadedHistoryKey = null;
             historyList.Items.Clear();
+            historyNote.Text = "";
             var result = await Task.Run(() =>
             {
                 using (var github = target.Open())
@@ -617,7 +579,7 @@ namespace PortableGitHub
 
         private void LoadContext()
         {
-            desktopState = new DesktopState(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), root);
+            desktopState = new DesktopState(appData, root);
             FolderSettings settings = null;
             TryLocalAction(() => settings = desktopState.LoadSettings(), "无法读取目录设置");
             if (settings != null)
@@ -798,7 +760,10 @@ namespace PortableGitHub
                 HideSelection = false, HeaderStyle = ColumnHeaderStyle.Nonclickable, BorderStyle = BorderStyle.FixedSingle };
         }
 
-        private static TextBox Box(int width) { return new TextBox { Width = width, Margin = new Padding(3, 4, 10, 4) }; }
+        private static TextBox Box(int width)
+        {
+            return new TextBox { Width = width, Margin = new Padding(3, 4, 10, 4), BorderStyle = BorderStyle.FixedSingle };
+        }
         private static Label Label(string text) { return new Label { Text = text, AutoSize = true, Margin = new Padding(3, 7, 3, 4) }; }
         private static CheckBox Check(string text, bool value = false)
         {
@@ -808,7 +773,7 @@ namespace PortableGitHub
         private static FlowLayoutPanel Row(params Control[] controls)
         {
             var panel = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0, 1, 0, 1) };
+                Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0, 1, 0, 1) };
             panel.Controls.AddRange(controls);
             return panel;
         }
@@ -830,9 +795,11 @@ namespace PortableGitHub
         private static Button Button(string text, bool primary)
         {
             var button = new Button { Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Padding = new Padding(8, 0, 8, 0), MinimumSize = new Size(0, 27), Margin = new Padding(3), FlatStyle = FlatStyle.Flat,
+                Padding = new Padding(10, 0, 10, 0), MinimumSize = new Size(0, 34), Margin = new Padding(0, 3, 8, 3), FlatStyle = FlatStyle.Flat,
                 BackColor = primary ? Accent : Color.White, ForeColor = primary ? Color.White : Ink };
-            button.FlatAppearance.BorderColor = primary ? Accent : Color.FromArgb(175, 190, 193);
+            button.FlatAppearance.BorderColor = primary ? Accent : Border;
+            button.FlatAppearance.MouseOverBackColor = primary ? AccentHover : Tint;
+            button.FlatAppearance.MouseDownBackColor = primary ? AccentHover : AccentSoft;
             return button;
         }
     }

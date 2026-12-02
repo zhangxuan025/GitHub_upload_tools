@@ -10,6 +10,7 @@ namespace PortableGitHub
     {
         private bool updating;
         private readonly List<TreeNode> leaves = new List<TreeNode>();
+        public event EventHandler CheckedFilesChanged;
 
         public FileTree()
         {
@@ -112,6 +113,7 @@ namespace PortableGitHub
                 }
             }
             finally { EndUpdate(); updating = false; }
+            if (CheckedFilesChanged != null) CheckedFilesChanged(this, EventArgs.Empty);
         }
 
         private static IEnumerable<TreeNode> Folders(TreeNodeCollection nodes)

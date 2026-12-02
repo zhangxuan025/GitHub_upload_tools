@@ -40,11 +40,15 @@ namespace PortableGitHub
         public const int FileLimit = 100 * 1024 * 1024;
         private readonly HttpClient http;
         private readonly string token, repository;
+        private readonly UploadGuard guard;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
-        public GitHub(string owner, string name, string token, HttpMessageHandler handler = null)
+        public GitHub(string owner, string name, string token, HttpMessageHandler handler = null, UploadGuard guard = null)
         {
             this.token = token;
+            this.guard = guard ?? new UploadGuard(new[] { token });
+            this.guard.Text(owner, "仓库所有者");
+            this.guard.Text(name, "仓库名");
             repository = "/repos/" + Uri.EscapeDataString(owner) + "/" + Uri.EscapeDataString(name);
             http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
             http.BaseAddress = new Uri("https://api.github.com");
@@ -59,6 +63,7 @@ namespace PortableGitHub
 
         private HttpResponseMessage Request(string method, string path, object body, string accept)
         {
+            guard.Text(Uri.UnescapeDataString(path), "请求路径");
             using (var request = new HttpRequestMessage(new HttpMethod(method), path))
             {
                 request.Headers.Accept.ParseAdd(accept);
@@ -117,6 +122,7 @@ namespace PortableGitHub
 
         public string Create(string owner, string name, string description, bool isPrivate)
         {
+            guard.Text(description, "仓库简介");
             if (!Text(Get("/user"), "login").Equals(owner, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("创建个人仓库时，所有者须与令牌所属的 GitHub 用户一致。");
             var created = (Map)Call("POST", "/user/repos",
@@ -242,12 +248,15 @@ namespace PortableGitHub
         public void Upload(LocalFiles local, IList<FileEntry> selected, string prefix, string branch,
             string defaultBranch, Snapshot snapshot, bool newBranch, bool onlyNew, string message, Action<string> report)
         {
+            guard.Text(message, "提交说明");
+            guard.Text(branch, "分支名");
             var changes = new List<Map>();
             var paths = new HashSet<string>(snapshot.Files.Keys, StringComparer.OrdinalIgnoreCase);
             var candidates = new List<FileEntry>();
             foreach (FileEntry file in selected)
             {
                 string path = LocalFiles.Join(prefix, file.Path);
+                guard.Text(path, "文件或目录名称");
                 string diskPath = local.Resolve(file.Path);
                 if (new FileInfo(diskPath).Length > FileLimit)
                     throw new IOException("单文件超过工具的 100 MiB 限制：" + file.Path);
@@ -313,7 +322,19 @@ namespace PortableGitHub
             report("已推送至 " + branch + "，提交 " + commit.Substring(0, 8) + "，变更 " + changes.Count + " 个文件。");
         }
 
-        private static byte[] ReadLocal(LocalFiles local, FileEntry file)
+        public void CheckUpload(LocalFiles local, IEnumerable<FileEntry> files, string prefix, string branch, string message)
+        {
+            guard.Text(prefix, "目标目录");
+            guard.Text(branch, "分支名");
+            guard.Text(message, "提交说明");
+            foreach (FileEntry file in files)
+            {
+                guard.Text(file.Path, "文件或目录名称");
+                ReadLocal(local, file);
+            }
+        }
+
+        private byte[] ReadLocal(LocalFiles local, FileEntry file)
         {
             using (var input = new FileStream(local.Resolve(file.Path), FileMode.Open, FileAccess.Read, FileShare.Read))
             {
@@ -326,6 +347,8 @@ namespace PortableGitHub
                     if (read == 0) throw new IOException("读取期间文件发生变化：" + file.Path);
                     offset += read;
                 }
+                try { guard.FileContent(bytes); }
+                catch (IOException) { throw new IOException("已阻止上传「" + file.Path + "」。文件含有令牌或工具的本机数据。"); }
                 return bytes;
             }
         }
@@ -408,6 +431,7 @@ namespace PortableGitHub
 
         public string Revert(string branch, RevertPlan plan, string message)
         {
+            guard.Text(message, "回退说明");
             if (Head(branch) != plan.Head) throw new IOException("远程分支已变化，请重新预览回退。");
             string commit = Commit(plan.Head, plan.Tree, plan.Changes, message);
             UpdateBranch(branch, plan.Head, commit);

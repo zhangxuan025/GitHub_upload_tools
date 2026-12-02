@@ -11,6 +11,7 @@ namespace PortableGitHub
         private const string FolderName = "GitHubFiles.Credentials";
         private const string FileName = "github-token.dpapi";
         private readonly string folder;
+        private static readonly byte[] Header = Encoding.ASCII.GetBytes(UploadGuard.StateHeader);
 
         public TokenStore(string localAppData)
         {
@@ -45,8 +46,11 @@ namespace PortableGitHub
             string path = Path.Combine(folder, name);
             CheckPaths(path);
             if (!File.Exists(path)) return "";
-            if (!protect) return File.ReadAllText(path);
-            byte[] plaintext = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
+            byte[] bytes = File.ReadAllBytes(path);
+            bool marked = bytes.Length >= Header.Length && Header.SequenceEqual(bytes.Take(Header.Length));
+            if (!protect && !marked) return Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
+            byte[] ciphertext = marked ? bytes.Skip(Header.Length).ToArray() : bytes;
+            byte[] plaintext = ProtectedData.Unprotect(ciphertext, null, DataProtectionScope.CurrentUser);
             try { return Encoding.UTF8.GetString(plaintext); }
             finally { Array.Clear(plaintext, 0, plaintext.Length); }
         }
@@ -61,7 +65,7 @@ namespace PortableGitHub
             if (protect)
             {
                 byte[] plaintext = bytes;
-                try { bytes = ProtectedData.Protect(plaintext, null, DataProtectionScope.CurrentUser); }
+                try { bytes = Header.Concat(ProtectedData.Protect(plaintext, null, DataProtectionScope.CurrentUser)).ToArray(); }
                 finally { Array.Clear(plaintext, 0, plaintext.Length); }
             }
 
